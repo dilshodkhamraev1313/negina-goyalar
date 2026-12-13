@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "goyalar-local", "runtimeExecutable": "/opt/homebrew/bin/deno", "runtimeArgs": ["run", "-A", "dev/shim.ts"], "port": 8788 }
+  ]
+}
