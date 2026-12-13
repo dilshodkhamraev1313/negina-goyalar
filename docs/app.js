@@ -24,7 +24,16 @@ const S = {
   status: 'active',    // 'active' | new | doing | done | archived | 'all'
   starred: false, search: '',
   draftSec: localStorage.getItem('gb_sec') || '',
+  view: localStorage.getItem('gb_view') === 'kanban' ? 'kanban' : 'list',
+  tag: '',             // teg filtri
+  by: '',              // kim qo'shgan (user_id)
+  who: '',             // mas'ul (member id) | 'none'
 };
+const TPL = {
+  ssenariy: 'Hook:\nAsosiy qism:\nCTA:',
+  barter: 'Kim / sahifa:\nAuditoriya:\nTaklif:\nShartlar:\nAloqa:',
+};
+const BUCKET = 'idea-images';
 
 const $ = sel => document.querySelector(sel);
 const app = $('#app');
@@ -68,6 +77,52 @@ const splitIdea = body => {
 const safeUrl = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ''; } catch { return ''; } };
 const normLink = v => { v = (v || '').trim(); if (!v) return null; if (!/^https?:\/\//i.test(v)) v = 'https://' + v; return v.slice(0, 500); };
 const shortUrl = u => u.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const isOverdue = i => i.due_date && i.due_date < todayStr() && i.status !== 'done' && i.status !== 'archived';
+const fmtDue = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); const months = ['yan', 'fev', 'mar', 'apr', 'may', 'iyun', 'iyul', 'avg', 'sen', 'okt', 'noy', 'dek']; return `${dd}-${months[m - 1]}${y !== new Date().getFullYear() ? ' ' + y : ''}`; };
+const memberName = mid => { const m = S.members.find(x => x.id === mid); return m ? (m.display_name || m.email) : ''; };
+const parseTags = s => [...new Set(String(s || '').split(/[\s,]+/).map(t => t.replace(/^#+/, '').toLowerCase().trim()).filter(Boolean).map(t => t.slice(0, 30)))].slice(0, 12);
+const tagStr = tags => (tags || []).map(t => '#' + t).join(' ');
+
+function ideaText(i) {
+  const L = [i.body.trim()];
+  const add = (k, v) => { if (v) L.push(`${k}: ${v}`); };
+  L.push('');
+  add("Bo'lim", secName(i.section_id));
+  add('Holat', STATUS[i.status]);
+  add('Teglar', tagStr(i.tags));
+  add("Mas'ul", memberName(i.assignee));
+  add('Muddat', i.due_date ? fmtDue(i.due_date) : '');
+  add("Qo'shgan", author(i.created_by));
+  if ((i.links || []).length) L.push('Havolalar:', ...i.links.map(u => '  ' + u));
+  if ((i.notes || []).length) L.push('Eslatmalar:', ...i.notes.map(n => '  — ' + n.replace(/\n/g, '\n    ')));
+  return L.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+async function copyText(t, msg = 'Nusxa olindi') {
+  try { await navigator.clipboard.writeText(t); toast(msg); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast(msg); } catch { toast("Nusxa olib bo'lmadi", true); }
+    ta.parentNode.removeChild(ta);
+  }
+}
+function printIdeas(items, title) {
+  let p = $('#print');
+  if (!p) { p = document.createElement('div'); p.id = 'print'; document.body.appendChild(p); }
+  const one = i => {
+    const { title: t, rest } = splitIdea(i.body);
+    const meta = [secName(i.section_id), STATUS[i.status], tagStr(i.tags), memberName(i.assignee) && "Mas'ul: " + memberName(i.assignee), i.due_date && 'Muddat: ' + fmtDue(i.due_date), author(i.created_by) + ' · ' + fmtDate(i.created_at)].filter(Boolean).join('  ·  ');
+    return `<section class="pi"><h2>${esc(t)}</h2><div class="pm">${esc(meta)}</div>${rest ? `<p>${esc(rest)}</p>` : ''}
+      ${(i.notes || []).map(n => `<div class="pn">${esc(n)}</div>`).join('')}
+      ${(i.links || []).length ? `<ul>${i.links.map(u => `<li>${esc(u)}</li>`).join('')}</ul>` : ''}</section>`;
+  };
+  p.innerHTML = `<header><div class="pb">${esc(BRAND)} · G'oyalar banki</div><h1>${esc(title)}</h1><div class="pm">${items.length} ta g'oya · ${esc(fmtDate(new Date().toISOString()))}</div></header>${items.map(one).join('')}`;
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); p.innerHTML = ''; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
 
 /* bir nechta havola / eslatma maydonlari */
 const LIM = { link: 20, note: 30 };
@@ -78,12 +133,14 @@ function multiRow(k, v = '') {
 }
 function bindMulti(root, submit) {
   root.addEventListener('click', e => {
-    const add = e.target.closest('[data-add]');
+    const add = e.target.closest('[data-add], [data-tpl]');
     if (add) {
-      const k = add.dataset.add, box = root.querySelector(`.multi[data-k="${k}"]`);
+      const tpl = add.dataset.tpl, k = tpl ? 'note' : add.dataset.add, box = root.querySelector(`.multi[data-k="${k}"]`);
       if (box.children.length >= LIM[k]) { toast(`Ko'pi bilan ${LIM[k]} ta`, true); return; }
-      box.insertAdjacentHTML('beforeend', multiRow(k));
-      box.lastElementChild.querySelector('[data-v]').focus();
+      box.insertAdjacentHTML('beforeend', multiRow(k, tpl ? TPL[tpl] : ''));
+      const f = box.lastElementChild.querySelector('[data-v]');
+      f.focus();
+      if (tpl) { const p = f.value.indexOf(':') + 1; f.setSelectionRange(p, p); }
       return;
     }
     const x = e.target.closest('[data-x]');
@@ -163,7 +220,7 @@ async function load(quiet = false) {
   try {
     const [sections, ideas, members] = await Promise.all([
       q(sb.from('sections').select('id,name,hint,sort').order('sort').order('created_at')),
-      q(sb.from('ideas').select('id,section_id,body,link,links,notes,status,starred,created_by,created_at,updated_at').order('created_at', { ascending: false })),
+      q(sb.from('ideas').select('id,section_id,body,link,links,notes,status,starred,created_by,created_at,updated_at,assignee,due_date,tags,images').order('created_at', { ascending: false })),
       q(sb.from('members').select('id,user_id,display_name,email,role,created_at').order('created_at')),
     ]);
     Object.assign(S, { sections, ideas, members });
@@ -182,7 +239,10 @@ function filtered({ ignoreStatus = false } = {}) {
     if (!ignoreStatus) {
       if (S.status === 'active' ? i.status === 'archived' : (S.status !== 'all' && i.status !== S.status)) return false;
     }
-    if (s && ![i.body, ...(i.links || []), ...(i.notes || [])].join('\n').toLowerCase().includes(s)) return false;
+    if (S.tag && !(i.tags || []).includes(S.tag)) return false;
+    if (S.by && i.created_by !== S.by) return false;
+    if (S.who === 'none' ? i.assignee : (S.who && i.assignee !== S.who)) return false;
+    if (s && ![i.body, ...(i.links || []), ...(i.notes || []), tagStr(i.tags)].join('\n').toLowerCase().includes(s)) return false;
     return true;
   });
 }
@@ -215,13 +275,17 @@ function render() {
         <div class="multi" data-k="note"></div>
         <div class="row">
           <select id="cSec"></select>
+          <input class="ctags" id="cTags" placeholder="#teglar" maxlength="200">
           <button class="addm" data-add="link" type="button">+ Havola</button>
           <button class="addm" data-add="note" type="button">+ Eslatma</button>
+          <button class="addm tpl" data-tpl="ssenariy" type="button" title="Hook / Asosiy qism / CTA">Ssenariy</button>
+          <button class="addm tpl" data-tpl="barter" type="button" title="Barter uchun tayyor shablon">Barter</button>
           <span class="kbd">⌘ + Enter</span>
           <button class="btn dark" id="cAdd">Qo'shish</button>
         </div>
       </div>
       <div class="tabs" id="tabs"></div>
+      <div class="tools" id="tools"></div>
       <div id="list"></div>
       <div class="mobile-foot">${canManage() ? `<button id="team2">Jamoa</button>` : '<span></span>'}<button id="logout2">Chiqish</button></div>
     </main>
@@ -236,6 +300,7 @@ function render() {
   ta.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addIdea(); } };
   bindMulti($('.composer'), () => addIdea());
   $('#cAdd').onclick = addIdea;
+  $('#cTags').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addIdea(); } };
   $('#cSec').onchange = e => { S.draftSec = e.target.value; localStorage.setItem('gb_sec', S.draftSec); };
   renderSide();
   renderList();
@@ -275,6 +340,43 @@ function renderTabs() {
     `<button class="star ${S.starred ? 'on' : ''}" id="starF">★ Muhim</button>`;
   $('#tabs').querySelectorAll('[data-st]').forEach(b => b.onclick = () => { S.status = b.dataset.st; renderTabs(); renderList(); });
   $('#starF').onclick = () => { S.starred = !S.starred; renderTabs(); renderList(); };
+  renderTools();
+}
+
+function renderTools() {
+  const el = $('#tools'); if (!el) return;
+  const tags = {};
+  S.ideas.forEach(i => i.status !== 'archived' && (i.tags || []).forEach(t => { tags[t] = (tags[t] || 0) + 1; }));
+  if (S.tag && !tags[S.tag]) tags[S.tag] = 0;
+  const tagList = Object.entries(tags).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const creators = [...new Set(S.ideas.map(i => i.created_by).filter(Boolean))];
+  const opt = (v, t, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`;
+  el.innerHTML = `
+    <div class="trow">
+      <div class="seg" role="group" aria-label="Ko'rinish">
+        <button data-view="list" class="${S.view === 'list' ? 'on' : ''}">Ro'yxat</button>
+        <button data-view="kanban" class="${S.view === 'kanban' ? 'on' : ''}">Kanban</button>
+      </div>
+      <select class="fsel ${S.by ? 'on' : ''}" id="fBy" title="Kim qo'shgan">${opt('', "Kim qo'shgan: hammasi", S.by)}${creators.map(u => opt(u, author(u), S.by)).join('')}</select>
+      <select class="fsel ${S.who ? 'on' : ''}" id="fWho" title="Mas'ul">${opt('', "Mas'ul: hammasi", S.who)}${S.members.map(m => opt(m.id, m.display_name || m.email, S.who)).join('')}${opt('none', "Mas'ulsiz", S.who)}</select>
+      <span class="grow"></span>
+      <button class="tbtn" id="cpAll" title="Ko'rinib turgan g'oyalarni matn qilib nusxalash">Nusxa</button>
+      <button class="tbtn" id="pdfAll" title="Ko'rinib turgan g'oyalarni PDF qilish">PDF</button>
+    </div>
+    ${tagList.length ? `<div class="chips">${tagList.map(([t, n]) => `<button class="chip ${S.tag === t ? 'on' : ''}" data-tag="${esc(t)}">#${esc(t)}${n ? `<span>${n}</span>` : ''}</button>`).join('')}</div>` : ''}`;
+  el.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; localStorage.setItem('gb_view', S.view); renderTabs(); renderList(); });
+  $('#fBy').onchange = e => { S.by = e.target.value; renderTabs(); renderList(); };
+  $('#fWho').onchange = e => { S.who = e.target.value; renderTabs(); renderList(); };
+  el.querySelectorAll('[data-tag]').forEach(b => b.onclick = () => { S.tag = S.tag === b.dataset.tag ? '' : b.dataset.tag; renderTabs(); renderList(); });
+  const visible = () => S.view === 'kanban' ? filtered({ ignoreStatus: true }).filter(i => i.status !== 'archived') : filtered();
+  $('#cpAll').onclick = () => {
+    const items = visible(); if (!items.length) { toast("Nusxalash uchun g'oya yo'q", true); return; }
+    copyText(items.map(ideaText).join('\n\n— — —\n\n'), `${items.length} ta g'oya nusxalandi`);
+  };
+  $('#pdfAll').onclick = () => {
+    const items = visible(); if (!items.length) { toast("PDF uchun g'oya yo'q", true); return; }
+    printIdeas(items, $('#ttl').textContent + (S.tag ? ' · #' + S.tag : ''));
+  };
 }
 
 function renderList() {
@@ -286,12 +388,13 @@ function renderList() {
     $('#seed')?.addEventListener('click', seedSections);
     return;
   }
+  if (S.view === 'kanban') { renderKanban(list); return; }
   if (!items.length) {
-    const searching = S.search || S.starred || S.status !== 'active';
+    const searching = S.search || S.starred || S.status !== 'active' || S.tag || S.by || S.who;
     list.innerHTML = `<div class="empty"><div class="big">${searching ? 'Hech narsa topilmadi' : "Bu yerda hali g'oya yo'q"}</div><div>${searching ? 'Filtrni o\'zgartirib ko\'ring.' : 'Birinchi fikrni yuqoridagi maydonga yozing.'}</div></div>`;
     return;
   }
-  list.innerHTML = `<div class="grid">${items.map(card).join('')}</div>`;
+  list.innerHTML = `<div class="grid">${items.map(i => card(i)).join('')}</div>`;
   list.querySelectorAll('.card').forEach(c => c.onclick = e => {
     if (e.target.closest('a')) return;
     if (e.target.closest('.starb')) { toggleStar(c.dataset.id); return; }
@@ -299,20 +402,57 @@ function renderList() {
   });
 }
 
-function card(i) {
+function card(i, compact = false) {
   const { title, rest } = splitIdea(i.body);
   const urls = (i.links || []).map(safeUrl).filter(Boolean);
   const notes = i.notes || [];
   const showSec = S.sec === 'all' && i.section_id;
-  return `<article class="card ${i.status === 'done' || i.status === 'archived' ? 'done' : ''}" data-id="${i.id}">
+  const who = memberName(i.assignee), imgs = (i.images || []).length;
+  const badges = [
+    who ? `<span class="bdg who" title="Mas'ul">${esc(who)}</span>` : '',
+    i.due_date ? `<span class="bdg due ${isOverdue(i) ? 'overdue' : ''}" title="${isOverdue(i) ? "Muddati o'tgan" : 'Muddat'}">${isOverdue(i) ? '⚠ ' : ''}${esc(fmtDue(i.due_date))}</span>` : '',
+    imgs ? `<span class="bdg" title="Rasmlar">🖼 ${imgs}</span>` : '',
+  ].join('');
+  return `<article class="card ${i.status === 'done' || i.status === 'archived' ? 'done' : ''} ${isOverdue(i) ? 'late' : ''}" data-id="${i.id}" ${compact ? 'draggable="true"' : ''}>
     <button class="starb ${i.starred ? 'on' : ''}" title="Muhim">${i.starred ? '★' : '☆'}</button>
     ${showSec ? `<div class="sec">${esc(secName(i.section_id))}</div>` : ''}
     <h3 class="title">${esc(title)}</h3>
-    ${rest ? `<div class="body">${esc(rest)}</div>` : ''}
-    ${notes.length ? `<div class="cnote"><span class="nk">Eslatma${notes.length > 1 ? ` · ${notes.length}` : ''}</span>${esc(notes[0])}</div>` : ''}
-    ${urls.length ? `<div class="lnks">${urls.slice(0, 4).map(u => `<a class="lnk" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(u))}</a>`).join('')}${urls.length > 4 ? `<span class="more">+${urls.length - 4}</span>` : ''}</div>` : ''}
-    <div class="meta"><span>${esc(author(i.created_by))} · ${fmtDate(i.created_at)}</span><span class="pill ${i.status}">${STATUS[i.status]}</span></div>
+    ${rest && !compact ? `<div class="body">${esc(rest)}</div>` : ''}
+    ${notes.length && !compact ? `<div class="cnote"><span class="nk">Eslatma${notes.length > 1 ? ` · ${notes.length}` : ''}</span>${esc(notes[0])}</div>` : ''}
+    ${urls.length && !compact ? `<div class="lnks">${urls.slice(0, 4).map(u => `<a class="lnk" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(u))}</a>`).join('')}${urls.length > 4 ? `<span class="more">+${urls.length - 4}</span>` : ''}</div>` : ''}
+    ${(i.tags || []).length ? `<div class="ctags2">${i.tags.map(t => `<span>#${esc(t)}</span>`).join('')}</div>` : ''}
+    ${badges ? `<div class="bdgs">${badges}</div>` : ''}
+    <div class="meta"><span>${esc(author(i.created_by))} · ${fmtDate(i.created_at)}</span>${compact ? '' : `<span class="pill ${i.status}">${STATUS[i.status]}</span>`}</div>
   </article>`;
+}
+
+function renderKanban(list) {
+  const items = filtered({ ignoreStatus: true });
+  const cols = [['new', 'Yangi'], ['doing', 'Ishda'], ['done', 'Bajarildi']];
+  list.innerHTML = `<div class="kanban">${cols.map(([st, name]) => {
+    const its = items.filter(i => i.status === st);
+    return `<div class="kcol" data-st="${st}"><div class="khead"><span>${name}</span><span class="n">${its.length}</span></div><div class="kbody">${its.map(i => card(i, true)).join('') || '<div class="kempty">Bu yerga torting</div>'}</div></div>`;
+  }).join('')}</div>`;
+  list.querySelectorAll('.card').forEach(c => {
+    c.onclick = e => {
+      if (e.target.closest('.starb')) { toggleStar(c.dataset.id); return; }
+      editIdea(c.dataset.id);
+    };
+    c.ondragstart = e => { e.dataTransfer.setData('text/plain', c.dataset.id); e.dataTransfer.effectAllowed = 'move'; c.classList.add('dragging'); };
+    c.ondragend = () => { c.classList.remove('dragging'); list.querySelectorAll('.kcol').forEach(k => k.classList.remove('over')); };
+  });
+  list.querySelectorAll('.kcol').forEach(col => {
+    col.ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; col.classList.add('over'); };
+    col.ondragleave = e => { if (!col.contains(e.relatedTarget)) col.classList.remove('over'); };
+    col.ondrop = e => { e.preventDefault(); col.classList.remove('over'); setStatus(e.dataTransfer.getData('text/plain'), col.dataset.st); };
+  });
+}
+
+async function setStatus(id, st) {
+  const i = S.ideas.find(x => x.id === id); if (!i || i.status === st) return;
+  const old = i.status; i.status = st; renderTabs(); renderList();
+  try { await q(sb.from('ideas').update({ status: st }).eq('id', id), `${STATUS[st]} — o'tkazildi`); }
+  catch { i.status = old; renderTabs(); renderList(); }
 }
 
 /* ---------------- actions ---------------- */
@@ -325,9 +465,9 @@ async function addIdea() {
   adding = true; $('#cAdd').disabled = true;
   try {
     const { links, notes } = readMulti($('.composer'));
-    const row = await q(sb.from('ideas').insert({ section_id: $('#cSec').value || null, body, links, notes }).select().single(), "G'oya qo'shildi");
+    const row = await q(sb.from('ideas').insert({ section_id: $('#cSec').value || null, body, links, notes, tags: parseTags($('#cTags').value) }).select().single(), "G'oya qo'shildi");
     S.ideas.unshift(row);
-    ta.value = ''; ta.style.height = 'auto'; document.querySelectorAll('.composer .multi').forEach(x => { x.innerHTML = ''; });
+    ta.value = ''; $('#cTags').value = ''; ta.style.height = 'auto'; document.querySelectorAll('.composer .multi').forEach(x => { x.innerHTML = ''; });
     if (S.status !== 'active' && S.status !== 'new' && S.status !== 'all') S.status = 'active';
     renderSide(); renderList(); ta.focus();
   } catch { /* toast ko'rsatildi */ }
@@ -352,6 +492,16 @@ function modal(html, bind) {
   bind(m, close);
 }
 
+const ACT = {
+  created: () => "g'oya qo'shdi",
+  status: d => 'holat: ' + (STATUS[d] || d),
+  assignee: d => d ? "mas'ul: " + d : "mas'ulni olib tashladi",
+  due: d => d ? 'muddat: ' + fmtDue(d) : 'muddatni olib tashladi',
+  section: d => d ? "bo'lim: " + d : "bo'limsiz qildi",
+  edited: () => 'tahrirladi',
+  comment: d => 'izoh: ' + (d || ''),
+};
+
 function editIdea(id) {
   const i = S.ideas.find(x => x.id === id); if (!i) return;
   const canDel = i.created_by === me() || canManage();
@@ -362,25 +512,49 @@ function editIdea(id) {
       <div><label>Bo'lim</label><select class="inp" id="eSec"><option value="">Bo'limsiz</option>${S.sections.map(s => `<option value="${s.id}" ${s.id === i.section_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <div><label>Holat</label><select class="inp" id="eSt">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === i.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     </div>
+    <div class="two">
+      <div><label>Mas'ul</label><select class="inp" id="eWho"><option value="">Belgilanmagan</option>${S.members.map(m => `<option value="${m.id}" ${m.id === i.assignee ? 'selected' : ''}>${esc(m.display_name || m.email)}</option>`).join('')}</select></div>
+      <div><label>Muddat ${isOverdue(i) ? `<span class="overdue-t">muddati o'tgan</span>` : ''}</label><input class="inp" type="date" id="eDue" value="${esc(i.due_date || '')}"></div>
+    </div>
+    <label>Teglar <span class="sub">vergul yoki bo'sh joy bilan: #reels #barter</span></label>
+    <input class="inp" id="eTags" value="${esc(tagStr(i.tags))}" maxlength="400" placeholder="#reels #barter">
     <div class="mhead"><label>Havolalar</label><button class="addm" data-add="link" type="button">+ Havola</button></div>
     <div class="multi" data-k="link">${(i.links || []).map(v => multiRow('link', v)).join('')}</div>
-    <div class="mhead"><label>Eslatmalar <span class="sub">ssenariy, qisqa g'oya, matn</span></label><button class="addm" data-add="note" type="button">+ Eslatma</button></div>
+    <div class="mhead"><label>Eslatmalar <span class="sub">ssenariy, qisqa g'oya, matn</span></label>
+      <span class="mbtns"><button class="addm tpl" data-tpl="ssenariy" type="button">Ssenariy</button><button class="addm tpl" data-tpl="barter" type="button">Barter</button><button class="addm" data-add="note" type="button">+ Eslatma</button></span></div>
     <div class="multi" data-k="note">${(i.notes || []).map(v => multiRow('note', v)).join('')}</div>
-    <div class="note">${esc(author(i.created_by))} · ${fmtDate(i.created_at)}${i.updated_at && i.updated_at !== i.created_at ? ` · tahrir: ${fmtDate(i.updated_at)}` : ''}</div>
+    <div class="mhead"><label>Rasmlar <span class="sub">skrinshot, referens · 5 MB gacha</span></label>
+      <label class="addm upl">+ Rasm<input type="file" id="eImg" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label></div>
+    <div class="thumbs" id="eThumbs"></div>
     <div class="acts">
       ${canDel ? `<button class="btn danger left" id="eDel">O'chirish</button>` : ''}
+      <button class="btn ghost" id="eCopy" title="Matn qilib nusxalash">Nusxa</button>
+      <button class="btn ghost" id="ePdf">PDF</button>
       <button class="btn ghost" id="eCancel">Bekor</button>
       <button class="btn dark" id="eSave">Saqlash</button>
-    </div>`, (m, close) => {
+    </div>
+    <div class="comments">
+      <label>Izohlar</label>
+      <div id="eCm" class="cmlist"><div class="note">Yuklanmoqda…</div></div>
+      <div class="cmadd"><textarea class="inp" id="eCmBody" rows="2" maxlength="2000" placeholder="Izoh yozing… (⌘ + Enter)"></textarea><button class="btn" id="eCmAdd">Yuborish</button></div>
+    </div>
+    <details class="hist" id="eHist"><summary>Tarix</summary><div id="eHistL"><div class="note">Yuklanmoqda…</div></div></details>
+    <div class="note">${esc(author(i.created_by))} · ${fmtDate(i.created_at)}${i.updated_at && i.updated_at !== i.created_at ? ` · tahrir: ${fmtDate(i.updated_at)}` : ''}</div>`, (m, close) => {
     m.querySelector('#eCancel').onclick = close;
     bindMulti(m, () => m.querySelector('#eSave').click());
     m.querySelector('#eBody').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) m.querySelector('#eSave').click(); };
+    m.querySelector('#eCopy').onclick = () => copyText(ideaText(i), "G'oya nusxalandi");
+    m.querySelector('#ePdf').onclick = () => printIdeas([i], splitIdea(i.body).title);
     m.querySelector('#eSave').onclick = async e => {
       const body = m.querySelector('#eBody').value.trim();
       if (!body) { toast("Matn bo'sh bo'lmasin", true); return; }
       e.target.disabled = true;
       try {
-        const row = await q(sb.from('ideas').update({ body, section_id: m.querySelector('#eSec').value || null, status: m.querySelector('#eSt').value, ...readMulti(m) }).eq('id', id).select().single(), 'Saqlandi');
+        const row = await q(sb.from('ideas').update({
+          body, section_id: m.querySelector('#eSec').value || null, status: m.querySelector('#eSt').value,
+          assignee: m.querySelector('#eWho').value || null, due_date: m.querySelector('#eDue').value || null,
+          tags: parseTags(m.querySelector('#eTags').value), ...readMulti(m),
+        }).eq('id', id).select().single(), 'Saqlandi');
         Object.assign(i, row); close(); renderSide(); renderList();
       } catch { e.target.disabled = false; }
     };
@@ -392,6 +566,90 @@ function editIdea(id) {
         S.ideas = S.ideas.filter(x => x.id !== id); close(); renderSide(); renderList();
       } catch { e.target.disabled = false; }
     });
+
+    /* rasmlar */
+    const thumbs = m.querySelector('#eThumbs');
+    const drawImgs = async () => {
+      const paths = i.images || [];
+      if (!paths.length) { thumbs.innerHTML = ''; return; }
+      let urls = {};
+      try {
+        const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+        if (error) throw error;
+        (data || []).forEach(d => { if (d.signedUrl) urls[d.path] = d.signedUrl; });
+      } catch { /* rasm ochilmasa — faqat nomi */ }
+      thumbs.innerHTML = paths.map(pth => `<div class="th">${urls[pth] ? `<a href="${esc(urls[pth])}" target="_blank" rel="noopener"><img src="${esc(urls[pth])}" alt=""></a>` : `<span class="noimg">🖼</span>`}<button class="x" data-rm="${esc(pth)}" type="button" title="Olib tashlash">✕</button></div>`).join('');
+    };
+    drawImgs();
+    const saveImgs = async next => {
+      const row = await q(sb.from('ideas').update({ images: next }).eq('id', id).select('images,updated_at').single());
+      Object.assign(i, row); renderList();
+    };
+    m.querySelector('#eImg').onchange = async e => {
+      const files = [...e.target.files]; e.target.value = '';
+      if (!files.length) return;
+      if ((i.images || []).length + files.length > 12) { toast("Ko'pi bilan 12 ta rasm", true); return; }
+      const added = [];
+      for (const f of files) {
+        if (f.size > 5 * 1024 * 1024) { toast(`${f.name}: 5 MB dan katta`, true); continue; }
+        const safe = f.name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-80) || 'rasm';
+        const path = `${id}/${Date.now()}-${safe}`;
+        try {
+          const { error } = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type, upsert: false });
+          if (error) throw error;
+          added.push(path);
+        } catch { toast('Rasm yuklash hozir ishlamayapti', true); break; }
+      }
+      if (!added.length) return;
+      try { await saveImgs([...(i.images || []), ...added]); toast('Rasm qo\'shildi'); drawImgs(); } catch { /* toast */ }
+    };
+    thumbs.onclick = async e => {
+      const b = e.target.closest('[data-rm]'); if (!b) return;
+      const pth = b.dataset.rm;
+      try {
+        await saveImgs((i.images || []).filter(x => x !== pth));
+        sb.storage.from(BUCKET).remove([pth]).catch(() => {});
+        drawImgs();
+      } catch { /* toast */ }
+    };
+
+    /* izohlar */
+    const cm = m.querySelector('#eCm');
+    const drawCm = async () => {
+      try {
+        const rows = await q(sb.from('idea_comments').select('id,author,body,created_at').eq('idea_id', id).order('created_at'));
+        cm.innerHTML = rows.length ? rows.map(c => `<div class="cm"><div class="cmh"><b>${esc(author(c.author))}</b> · ${fmtDate(c.created_at)}${c.author === me() || canManage() ? `<button class="x" data-cdel="${c.id}" type="button" title="O'chirish">✕</button>` : ''}</div><div class="cmb">${esc(c.body)}</div></div>`).join('') : '<div class="note">Hali izoh yo\'q</div>';
+      } catch { cm.innerHTML = '<div class="note">Izohlarni yuklab bo\'lmadi</div>'; }
+    };
+    drawCm();
+    const cmBody = m.querySelector('#eCmBody');
+    const sendCm = async () => {
+      const body = cmBody.value.trim(); if (!body) { cmBody.focus(); return; }
+      const btn = m.querySelector('#eCmAdd'); btn.disabled = true;
+      try { await q(sb.from('idea_comments').insert({ idea_id: id, body })); cmBody.value = ''; await drawCm(); hist.dataset.ok = ''; if (hist.open) drawHist(); }
+      catch { /* toast */ }
+      btn.disabled = false;
+    };
+    m.querySelector('#eCmAdd').onclick = sendCm;
+    cmBody.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); sendCm(); } };
+    cm.onclick = async e => {
+      const b = e.target.closest('[data-cdel]'); if (!b) return;
+      if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'O\'chirilsinmi?'; return; }
+      try { await q(sb.from('idea_comments').delete().eq('id', b.dataset.cdel), "Izoh o'chirildi"); drawCm(); } catch { /* toast */ }
+    };
+
+    /* tarix */
+    const hist = m.querySelector('#eHist');
+    const drawHist = async () => {
+      const box = m.querySelector('#eHistL');
+      try {
+        const rows = await q(sb.from('idea_activity').select('actor,action,detail,created_at').eq('idea_id', id).order('created_at', { ascending: false }).limit(50));
+        box.innerHTML = rows.length ? rows.map(r => `<div class="hrow"><span>${esc(fmtDate(r.created_at))}</span><b>${esc(author(r.actor))}</b> ${esc((ACT[r.action] || (() => r.action))(r.detail))}</div>`).join('') : '<div class="note">Tarix bo\'sh</div>';
+        hist.dataset.ok = '1';
+      } catch { box.innerHTML = '<div class="note">Tarixni yuklab bo\'lmadi</div>'; }
+    };
+    hist.ontoggle = () => { if (hist.open && !hist.dataset.ok) drawHist(); };
+
     setTimeout(() => m.querySelector('#eBody').focus(), 30);
   });
 }
