@@ -171,3 +171,26 @@ a { color: var(--accent); }
 .mrow .role { width: auto; flex: 0 0 auto; padding: 7px 10px; }
 .mrow .mv { border: 0; background: none; color: var(--ink3); padding: 4px; }
 .mrow .mv:hover { color: #b3412e; }
+
+/* --- bir nechta havola va eslatma --- */
+.addm { border: 1px dashed var(--line2); border-radius: 999px; background: none; padding: 6px 12px; font-size: 13px; color: var(--ink2); cursor: pointer; transition: color .15s, border-color .15s; }
+.addm:hover { color: var(--deep); border-color: var(--deep); }
+.multi { display: flex; flex-direction: column; gap: 8px; }
+.multi:empty { display: none; }
+.composer .multi { margin-top: 10px; }
+.mrow2 { display: flex; gap: 6px; align-items: flex-start; }
+.mrow2 .inp { flex: 1; min-width: 0; }
+.composer .mrow2 .inp { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 8px 12px; font-size: 14px; outline: none; width: 100%; }
+.composer .mrow2 input.inp { border-radius: 999px; }
+.mrow2 textarea.inp { min-height: 76px !important; resize: vertical; line-height: 1.5; }
+.mrow2 .x { border: 0; background: none; color: var(--ink3); padding: 8px 6px; font-size: 13px; line-height: 1; cursor: pointer; }
+.mrow2 .x:hover { color: var(--danger); }
+.modal .mhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 8px; }
+.modal .mhead label { margin: 0; }
+.modal .mhead .sub { color: var(--ink3); margin-left: 6px; }
+.modal .mhead .addm { padding: 4px 10px; font-size: 12px; }
+.card .cnote { margin-top: 10px; padding: 8px 10px 8px 12px; border-left: 2px solid var(--accent-soft); background: var(--bg); border-radius: 0 8px 8px 0; color: var(--ink2); font-size: 13px; white-space: pre-wrap; word-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.card .cnote .nk { display: block; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); margin-bottom: 3px; }
+.card .lnks { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; align-items: baseline; }
+.card .lnks .lnk { margin-top: 0; max-width: 100%; }
+.card .lnks .more { font-size: 12px; color: var(--ink3); }

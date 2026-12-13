@@ -67,6 +67,39 @@ const splitIdea = body => {
 };
 const safeUrl = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ''; } catch { return ''; } };
 const normLink = v => { v = (v || '').trim(); if (!v) return null; if (!/^https?:\/\//i.test(v)) v = 'https://' + v; return v.slice(0, 500); };
+const shortUrl = u => u.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+
+/* bir nechta havola / eslatma maydonlari */
+const LIM = { link: 20, note: 30 };
+function multiRow(k, v = '') {
+  return k === 'link'
+    ? `<div class="mrow2"><input class="inp" data-v placeholder="Havola: bloger sahifasi, referens…" value="${esc(v)}" maxlength="500"><button class="x" data-x type="button" title="Olib tashlash">✕</button></div>`
+    : `<div class="mrow2"><textarea class="inp" data-v rows="3" placeholder="Eslatma: ssenariy, qisqa g'oya…" maxlength="10000">${esc(v)}</textarea><button class="x" data-x type="button" title="Olib tashlash">✕</button></div>`;
+}
+function bindMulti(root, submit) {
+  root.addEventListener('click', e => {
+    const add = e.target.closest('[data-add]');
+    if (add) {
+      const k = add.dataset.add, box = root.querySelector(`.multi[data-k="${k}"]`);
+      if (box.children.length >= LIM[k]) { toast(`Ko'pi bilan ${LIM[k]} ta`, true); return; }
+      box.insertAdjacentHTML('beforeend', multiRow(k));
+      box.lastElementChild.querySelector('[data-v]').focus();
+      return;
+    }
+    const x = e.target.closest('[data-x]');
+    if (x) x.closest('.mrow2').remove();
+  });
+  root.addEventListener('keydown', e => {
+    if (!e.target.matches('.multi [data-v]')) return;
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || e.target.tagName === 'INPUT')) { e.preventDefault(); submit(); }
+  });
+}
+function readMulti(root) {
+  const vals = k => [...root.querySelectorAll(`.multi[data-k="${k}"] [data-v]`)].map(el => el.value);
+  const links = [...new Set(vals('link').map(normLink).filter(Boolean))].slice(0, LIM.link);
+  const notes = vals('note').map(v => v.trim()).filter(Boolean).map(v => v.slice(0, 10000)).slice(0, LIM.note);
+  return { links, notes };
+}
 
 /* ---------------- auth ---------------- */
 function renderLogin(msg = '', mode = 'in') {
@@ -130,7 +163,7 @@ async function load(quiet = false) {
   try {
     const [sections, ideas, members] = await Promise.all([
       q(sb.from('sections').select('id,name,hint,sort').order('sort').order('created_at')),
-      q(sb.from('ideas').select('id,section_id,body,link,status,starred,created_by,created_at,updated_at').order('created_at', { ascending: false })),
+      q(sb.from('ideas').select('id,section_id,body,link,links,notes,status,starred,created_by,created_at,updated_at').order('created_at', { ascending: false })),
       q(sb.from('members').select('id,user_id,display_name,email,role,created_at').order('created_at')),
     ]);
     Object.assign(S, { sections, ideas, members });
@@ -149,7 +182,7 @@ function filtered({ ignoreStatus = false } = {}) {
     if (!ignoreStatus) {
       if (S.status === 'active' ? i.status === 'archived' : (S.status !== 'all' && i.status !== S.status)) return false;
     }
-    if (s && !(i.body.toLowerCase().includes(s) || (i.link || '').toLowerCase().includes(s))) return false;
+    if (s && ![i.body, ...(i.links || []), ...(i.notes || [])].join('\n').toLowerCase().includes(s)) return false;
     return true;
   });
 }
@@ -178,9 +211,12 @@ function render() {
       </div>
       <div class="composer">
         <textarea id="cBody" rows="1" placeholder="Yangi g'oya… (birinchi qator — sarlavha)"></textarea>
+        <div class="multi" data-k="link"></div>
+        <div class="multi" data-k="note"></div>
         <div class="row">
           <select id="cSec"></select>
-          <input class="link" id="cLink" placeholder="Havola (ixtiyoriy): bloger sahifasi, referens…">
+          <button class="addm" data-add="link" type="button">+ Havola</button>
+          <button class="addm" data-add="note" type="button">+ Eslatma</button>
           <span class="kbd">⌘ + Enter</span>
           <button class="btn dark" id="cAdd">Qo'shish</button>
         </div>
@@ -198,7 +234,7 @@ function render() {
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
   ta.oninput = grow;
   ta.onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addIdea(); } };
-  $('#cLink').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addIdea(); } };
+  bindMulti($('.composer'), () => addIdea());
   $('#cAdd').onclick = addIdea;
   $('#cSec').onchange = e => { S.draftSec = e.target.value; localStorage.setItem('gb_sec', S.draftSec); };
   renderSide();
@@ -265,14 +301,16 @@ function renderList() {
 
 function card(i) {
   const { title, rest } = splitIdea(i.body);
-  const url = i.link ? safeUrl(i.link) : '';
+  const urls = (i.links || []).map(safeUrl).filter(Boolean);
+  const notes = i.notes || [];
   const showSec = S.sec === 'all' && i.section_id;
   return `<article class="card ${i.status === 'done' || i.status === 'archived' ? 'done' : ''}" data-id="${i.id}">
     <button class="starb ${i.starred ? 'on' : ''}" title="Muhim">${i.starred ? '★' : '☆'}</button>
     ${showSec ? `<div class="sec">${esc(secName(i.section_id))}</div>` : ''}
     <h3 class="title">${esc(title)}</h3>
     ${rest ? `<div class="body">${esc(rest)}</div>` : ''}
-    ${url ? `<a class="lnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))}</a>` : ''}
+    ${notes.length ? `<div class="cnote"><span class="nk">Eslatma${notes.length > 1 ? ` · ${notes.length}` : ''}</span>${esc(notes[0])}</div>` : ''}
+    ${urls.length ? `<div class="lnks">${urls.slice(0, 4).map(u => `<a class="lnk" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(u))}</a>`).join('')}${urls.length > 4 ? `<span class="more">+${urls.length - 4}</span>` : ''}</div>` : ''}
     <div class="meta"><span>${esc(author(i.created_by))} · ${fmtDate(i.created_at)}</span><span class="pill ${i.status}">${STATUS[i.status]}</span></div>
   </article>`;
 }
@@ -286,9 +324,10 @@ async function addIdea() {
   if (body.length > 5000) { toast('Matn juda uzun (5000 belgigacha)', true); return; }
   adding = true; $('#cAdd').disabled = true;
   try {
-    const row = await q(sb.from('ideas').insert({ section_id: $('#cSec').value || null, body, link: normLink($('#cLink').value) }).select().single(), "G'oya qo'shildi");
+    const { links, notes } = readMulti($('.composer'));
+    const row = await q(sb.from('ideas').insert({ section_id: $('#cSec').value || null, body, links, notes }).select().single(), "G'oya qo'shildi");
     S.ideas.unshift(row);
-    ta.value = ''; ta.style.height = 'auto'; $('#cLink').value = '';
+    ta.value = ''; ta.style.height = 'auto'; document.querySelectorAll('.composer .multi').forEach(x => { x.innerHTML = ''; });
     if (S.status !== 'active' && S.status !== 'new' && S.status !== 'all') S.status = 'active';
     renderSide(); renderList(); ta.focus();
   } catch { /* toast ko'rsatildi */ }
@@ -323,7 +362,10 @@ function editIdea(id) {
       <div><label>Bo'lim</label><select class="inp" id="eSec"><option value="">Bo'limsiz</option>${S.sections.map(s => `<option value="${s.id}" ${s.id === i.section_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <div><label>Holat</label><select class="inp" id="eSt">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === i.status ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     </div>
-    <label>Havola</label><input class="inp" id="eLink" value="${esc(i.link || '')}" placeholder="https://…">
+    <div class="mhead"><label>Havolalar</label><button class="addm" data-add="link" type="button">+ Havola</button></div>
+    <div class="multi" data-k="link">${(i.links || []).map(v => multiRow('link', v)).join('')}</div>
+    <div class="mhead"><label>Eslatmalar <span class="sub">ssenariy, qisqa g'oya, matn</span></label><button class="addm" data-add="note" type="button">+ Eslatma</button></div>
+    <div class="multi" data-k="note">${(i.notes || []).map(v => multiRow('note', v)).join('')}</div>
     <div class="note">${esc(author(i.created_by))} · ${fmtDate(i.created_at)}${i.updated_at && i.updated_at !== i.created_at ? ` · tahrir: ${fmtDate(i.updated_at)}` : ''}</div>
     <div class="acts">
       ${canDel ? `<button class="btn danger left" id="eDel">O'chirish</button>` : ''}
@@ -331,13 +373,14 @@ function editIdea(id) {
       <button class="btn dark" id="eSave">Saqlash</button>
     </div>`, (m, close) => {
     m.querySelector('#eCancel').onclick = close;
+    bindMulti(m, () => m.querySelector('#eSave').click());
     m.querySelector('#eBody').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) m.querySelector('#eSave').click(); };
     m.querySelector('#eSave').onclick = async e => {
       const body = m.querySelector('#eBody').value.trim();
       if (!body) { toast("Matn bo'sh bo'lmasin", true); return; }
       e.target.disabled = true;
       try {
-        const row = await q(sb.from('ideas').update({ body, section_id: m.querySelector('#eSec').value || null, status: m.querySelector('#eSt').value, link: normLink(m.querySelector('#eLink').value) }).eq('id', id).select().single(), 'Saqlandi');
+        const row = await q(sb.from('ideas').update({ body, section_id: m.querySelector('#eSec').value || null, status: m.querySelector('#eSt').value, ...readMulti(m) }).eq('id', id).select().single(), 'Saqlandi');
         Object.assign(i, row); close(); renderSide(); renderList();
       } catch { e.target.disabled = false; }
     };
